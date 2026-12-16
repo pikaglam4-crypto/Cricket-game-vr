@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="hi"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>🏏 Cricket VR – TV</title>
+<link rel="manifest" href="manifest-tv.json">
+<link rel="icon" href="icon-192.svg">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1b5e20">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif;color:#fff}
+canvas{display:block}
+#hud{position:fixed;top:12px;left:14px;font-size:22px;font-weight:700;text-shadow:0 2px 4px #000;line-height:1.5}
+#badge{position:fixed;top:12px;right:14px;padding:8px 16px;border-radius:20px;background:#c62828;font-weight:700}
+#badge.ok{background:#2e7d32}
+#msg{position:fixed;left:0;right:0;top:32%;text-align:center;font-size:72px;font-weight:900;text-shadow:0 4px 12px #000;pointer-events:none;opacity:0;transition:opacity .2s}
+#panel{position:fixed;inset:0;background:rgba(0,0,0,.82);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px}
+#qr{background:#fff;padding:12px;border-radius:12px}
+#url{font-size:14px;opacity:.8;word-break:break-all;max-width:80vw}
+button{font-size:20px;padding:12px 24px;border:0;border-radius:12px;background:#2e7d32;color:#fff;font-weight:700}
+.hide{display:none!important}
+</style></head><body>
+<div id="hud">Score: <span id="s">0</span> | Balls: <span id="b">0</span> | Wickets: <span id="w">0</span>/10<br>Last Shot: <span id="l">-</span></div>
+<div id="badge">📵 Phone connect nahi</div>
+<div id="msg"></div>
+<div id="panel">
+  <h1 id="ptitle">📺 Phone se QR scan karo</h1>
+  <div id="qr"></div><div id="url"></div>
+  <div id="pinfo">Phone pe controller kholo, QR scan karo, "Connect" dabao</div>
+  <button id="install" class="hide">⬇️ Install App</button>
+  <button id="fs">⛶ Fullscreen</button>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.2/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+'use strict';
+/* ================= PWA ================= */
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw-tv.js',{scope:'./tv-display-pwa.html'}).catch(console.warn);
+let deferred; const $=id=>document.getElementById(id);
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;$('install').classList.remove('hide');});
+$('install').onclick=async()=>{if(deferred){deferred.prompt();deferred=null;$('install').classList.add('hide');}};
+$('fs').onclick=()=>document.documentElement.requestFullscreen?.().catch(()=>{});
+let wl; async function keepAwake(){try{wl=await navigator.wakeLock?.request('screen');}catch(e){}}
+keepAwake(); document.addEventListener('visibilitychange',()=>{if(!document.hidden)keepAwake();});
+
+/* ================= THREE SCENE ================= */
+const R=0.15; // ball radius
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight); renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true; document.body.prepend(renderer.domElement);
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x87ceeb); scene.fog=new THREE.Fog(0x87ceeb,60,160);
+const camera=new THREE.PerspectiveCamera(60,innerWidth/innerHeight,0.1,500);
+camera.position.set(0,2.2,-4.5); camera.lookAt(0,1,5);
+addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();});
+scene.add(new THREE.AmbientLight(0xffffff,0.55));
+const sun=new THREE.DirectionalLight(0xffffff,0.9); sun.position.set(15,30,-10); sun.castShadow=true;
+sun.shadow.mapSize.set(1024,1024); Object.assign(sun.shadow.camera,{left:-25,right:25,top:25,bottom:-25,far:80}); scene.add(sun);
+const mesh=(g,c,x,y,z)=>{const m=new THREE.Mesh(g,new THREE.MeshLambertMaterial({color:c}));m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;scene.add(m);return m;};
+const ground=mesh(new THREE.CircleGeometry(100,64),0x2e7d32,0,0,0); ground.rotation.x=-Math.PI/2; ground.castShadow=false;
+const pitch=mesh(new THREE.PlaneGeometry(3,20),0xa1783f,0,0.01,8.5); pitch.rotation.x=-Math.PI/2; pitch.castShadow=false;
+function stumps(z){for(const x of [-0.12,0,0.12])mesh(new THREE.CylinderGeometry(0.025,0.025,0.75,8),0xffffff,x,0.375,z);}
+stumps(-1); stumps(18);
+// Bat = blade (box) + handle (cylinder)
+const bat=new THREE.Group();
+const blade=new THREE.Mesh(new THREE.BoxGeometry(0.16,0.7,0.05),new THREE.MeshLambertMaterial({color:0xe0b070})); blade.position.y=-0.2; blade.castShadow=true;
+const handle=new THREE.Mesh(new THREE.CylinderGeometry(0.025,0.025,0.35,10),new THREE.MeshLambertMaterial({color:0x3e2723})); handle.position.y=0.33;
+bat.add(blade,handle); scene.add(bat);
+const ball=new THREE.Mesh(new THREE.SphereGeometry(R,16,16),new THREE.MeshLambertMaterial({color:0xd32f2f})); ball.castShadow=true; scene.add(ball);
+
+/* ================= GAME STATE ================= */
+const G={score:0,balls:0,wickets:0,state:'wait',vel:new THREE.Vector3(),t:0,connected:false};
+const phone={gamma:0,beta:0,alpha:0,acc:0}; let swingT=0, batX=0;
+const ui={s:$('s'),b:$('b'),w:$('w'),l:$('l')};
+function hud(){ui.s.textContent=G.score;ui.b.textContent=G.balls;ui.w.textContent=G.wickets;}
+function say(t,ms=1500){const m=$('msg');m.textContent=t;m.style.opacity=1;clearTimeout(say.t);say.t=setTimeout(()=>m.style.opacity=0,ms);ui.l.textContent=t;}
+
+function bowl(){
+  if(!G.connected||G.wickets>=10)return;
+  ball.position.set((Math.random()-.5)*0.3,1.8,10);
+  // Tuned: ball pitch hota hai z~4 pe, bat tak ~0.7m ऊँचाई pe aati hai
+  G.vel.set((Math.random()-.5)*0.15,0.8,-(8.7+Math.random()*0.8)); G.t=0; G.state='bowling';
+}
+function next(delay=1800){G.state='dead';setTimeout(()=>{if(G.state==='dead')bowl();},delay);}
+function endBall(){G.balls++;hud();if(G.wickets>=10)gameOver();else next();}
+function gameOver(){
+  G.state='over';$('ptitle').textContent='🏁 Game Over!';
+  $('pinfo').innerHTML=`Final Score: <b style="font-size:40px">${G.score}</b> runs, ${G.balls} balls<br>Phone pe "Phir se khelo" dabao ya R dabao`;
+  $('qr').classList.add('hide');$('url').classList.add('hide');$('panel').classList.remove('hide');
+}
+function restart(){
+  G.score=G.balls=G.wickets=0;hud();ui.l.textContent='-';$('panel').classList.add('hide');
+  if(G.connected)bowl();
+}
+function onSwing(power){
+  swingT=performance.now();
+  if(G.state!=='bowling')return;
+  const p=ball.position; // Hit: ball bat ke zone me + x paas + height theek
+  if(p.z>-0.7&&p.z<1.6&&Math.abs(p.x-batX)<0.7&&p.y<1.8){
+    let runs,txt;
+    if(power>0.8){runs=6;txt='SIX! 🎉';}else if(power>0.6){runs=4;txt='FOUR! 🔥';}else if(power>0.4){runs=2;txt='2 RUNS';}else{runs=1;txt='1 RUN';}
+    G.score+=runs; say(txt); hud();
+    const ang=(p.x-batX)*1.2+Math.max(-1,Math.min(1,phone.gamma/45))*0.5, sp=8+power*28;
+    G.vel.set(Math.sin(ang)*sp,3+power*9,Math.cos(ang)*sp); G.state='hit'; G.t=0;
+  }
+}
+function updateBall(dt){
+  const v=G.vel,p=ball.position; v.y-=9.8*dt; p.addScaledVector(v,dt); G.t+=dt;
+  if(p.y<R&&v.y<0){p.y=R;v.y=-v.y*0.6;if(G.state==='hit'){v.x*=0.9;v.z*=0.9;}} // bounce + friction
+  if(G.state==='bowling'&&p.z<-0.9){ // ball nikal gayi
+    const bowled=Math.abs(p.x)<0.3&&p.y<0.8;
+    G.wickets++; say(bowled?'OUT! ❌ BOWLED':'OUT! ❌ MISS'); G.state='dead'; endBall();
+  }else if(G.state==='hit'&&(G.t>3.5||Math.hypot(p.x,p.z)>100)){endBall();G.state='dead';}
+}
+function loop(now){
+  const dt=Math.min((now-(loop.p||now))/1000,0.05);loop.p=now;
+  if(G.state==='bowling'||G.state==='hit')updateBall(dt);
+  // Bat phone ke gamma se chalta hai; swing pe aage ghoomta hai
+  batX=Math.max(-1,Math.min(1,phone.gamma/45))*0.8;
+  const sw=Math.max(0,1-(now-swingT)/250);
+  bat.position.set(batX,0.9,0.3); bat.rotation.set(sw*-1.6,0,-phone.gamma*Math.PI/180*0.6);
+  renderer.render(scene,camera); requestAnimationFrame(loop);
+}
+hud(); ball.position.set(0,-5,0); requestAnimationFrame(loop);
+addEventListener('keydown',e=>{if(e.code==='Space')onSwing(0.9);if(e.key==='r'&&G.state==='over')restart();if(e.key==='b'&&!G.connected){setConn(true);}}); // test: B = fake connect
+
+/* ================= CONNECTION (PeerJS) ================= */
+const room='cricket-'+Math.random().toString(36).slice(2,11);
+const ctrlURL=new URL('phone-controller-pwa.html',location.href); ctrlURL.search='?room='+room;
+new QRCode($('qr'),{text:ctrlURL.href,width:220,height:220}); $('url').textContent=ctrlURL.href;
+function setConn(ok){
+  G.connected=ok;$('badge').className=ok?'ok':'';$('badge').textContent=ok?'📱 Phone connected':'📵 Phone connect nahi';
+  if(ok&&G.state==='wait'){$('panel').classList.add('hide');G.state='dead';setTimeout(bowl,1000);}
+  if(!ok&&(G.state==='bowling'||G.state==='hit')){G.state='wait';$('panel').classList.remove('hide');$('ptitle').textContent='⚠️ Connection toot gaya – phone dobara connect karo';}
+}
+function startPeer(){
+  const peer=new Peer(room);
+  peer.on('connection',conn=>{
+    conn.on('open',()=>{setConn(true);conn.send({type:'ready'});});
+    conn.on('data',d=>{
+      if(d.type==='motion'){Object.assign(phone,{alpha:d.alpha,beta:d.beta,gamma:d.gamma,acc:d.acceleration});}
+      else if(d.type==='swing')onSwing(d.power);
+      else if(d.type==='restart'&&G.state==='over')restart();
+      else if(d.type==='connect'){setConn(true);}
+    });
+    conn.on('close',()=>setConn(false)); conn.on('error',()=>setConn(false));
+  });
+  peer.on('disconnected',()=>peer.reconnect());
+  peer.on('error',e=>{console.warn(e);$('pinfo').textContent='⚠️ Internet/server dikkat: '+e.type;});
+}
+if(typeof Peer==='undefined')$('pinfo').textContent='⚠️ PeerJS load nahi hua – pehli baar internet chahiye';else startPeer();
+</script></body></html>

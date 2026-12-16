@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="hi"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>🏏 Cricket Controller</title>
+<link rel="manifest" href="manifest-phone.json">
+<link rel="icon" href="icon-phone-192.svg">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0d47a1">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;background:#0d1b3a;color:#fff;font-family:system-ui,sans-serif}
+#app{height:100%;display:flex;flex-direction:column;align-items:center;gap:12px;padding:16px;box-sizing:border-box}
+h1{margin:4px 0;font-size:24px}
+#pill{padding:6px 16px;border-radius:20px;background:#c62828;font-weight:700}#pill.ok{background:#2e7d32}
+#stage{height:170px;display:flex;align-items:center;justify-content:center}
+#batv{width:34px;height:150px;border-radius:10px 10px 6px 6px;background:linear-gradient(#5d4037 0 28%,#e0b070 28%);transition:transform .05s}
+#pw{width:90%;height:22px;border-radius:11px;background:#222;overflow:hidden}
+#pwf{height:100%;width:0;background:#4caf50}
+#dbg{font-family:monospace;font-size:15px;opacity:.9}
+button{font-size:18px;padding:12px 22px;border:0;border-radius:12px;background:#1565c0;color:#fff;font-weight:700}
+button.g{background:#2e7d32}.hide{display:none!important}
+.card{background:rgba(255,255,255,.1);border-radius:12px;padding:12px;font-size:14px;line-height:1.5;max-width:340px}
+input{font-size:16px;padding:10px;border-radius:8px;border:0;width:200px}
+</style></head><body><div id="app">
+<h1>🏏 Cricket Controller</h1>
+<div id="pill">Connect nahi</div>
+<div id="stage"><div id="batv"></div></div>
+<div id="pw"><div id="pwf"></div></div>
+<div>Swing Power: <b id="pp">0</b>%</div>
+<div id="dbg">α 0 β 0 γ 0</div>
+<div id="noroom" class="hide card">Room ID nahi mila. TV ka QR scan karo ya room code likho:<br><br><input id="rin" placeholder="cricket-xxxxxxxxx"></div>
+<button id="go" class="g">▶ Connect &amp; Start</button>
+<button id="cal">🎯 Calibrate Bat</button>
+<button id="again" class="hide g">🔁 Phir se khelo</button>
+<button id="install" class="hide">⬇️ Install App</button>
+<div class="card">Phone ko batting position me pakdo → "Calibrate". Phir TV pe ball aaye to phone ko bat ki tarah <b>tez ghumao (swing)</b>. Zor se swing = zyada runs!</div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.2/peerjs.min.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+/* PWA */
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw-phone.js',{scope:'./phone-controller-pwa.html'}).catch(console.warn);
+let deferred;
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;$('install').classList.remove('hide');});
+$('install').onclick=()=>{if(deferred){deferred.prompt();deferred=null;$('install').classList.add('hide');}};
+let wl; async function keepAwake(){try{wl=await navigator.wakeLock?.request('screen');}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)keepAwake();});
+addEventListener('touchmove',e=>e.preventDefault(),{passive:false});
+
+/* State */
+let room=new URLSearchParams(location.search).get('room'), peer, conn, retry;
+const cal={alpha:0,beta:0,gamma:0}, cur={alpha:0,beta:0,gamma:0};
+let accNow=0, peakShow=0, lastSend=0, sw={active:false,t0:0,max:0}, cool=0;
+if(!room)$('noroom').classList.remove('hide');
+const setPill=(ok,t)=>{$('pill').className=ok?'ok':'';$('pill').textContent=t;};
+const send=o=>{try{conn&&conn.open&&conn.send(o);}catch(e){}};
+
+/* Connection */
+function connect(){
+  if(!room){setPill(false,'Room ID chahiye');return;}
+  setPill(false,'Connect ho raha hai...');
+  peer?.destroy(); peer=new Peer();
+  peer.on('open',()=>{
+    conn=peer.connect(room,{reliable:true});
+    conn.on('open',()=>{setPill(true,'✅ TV se connected');send({type:'connect'});});
+    conn.on('data',d=>{if(d.type==='ready')setPill(true,'✅ TV se connected');});
+    conn.on('close',lost); conn.on('error',lost);
+  });
+  peer.on('error',e=>{setPill(false,e.type==='peer-unavailable'?'Room nahi mila – QR dobara scan karo':'Error: '+e.type);lost();});
+}
+function lost(){setPill(false,'❌ Connection toota, retry...');clearTimeout(retry);retry=setTimeout(connect,2500);}
+
+/* Permissions + start */
+$('go').onclick=async()=>{
+  if(!room){const v=$('rin').value.trim();if(!v){$('rin').focus();return;}room=v;}
+  try{ // iOS 13+ permission (tap ke andar hona zaroori)
+    for(const E of [DeviceMotionEvent,DeviceOrientationEvent]){
+      if(typeof E?.requestPermission==='function'){const r=await E.requestPermission();if(r!=='granted'){setPill(false,'Motion permission do (Settings → Safari)');return;}}
+    }
+  }catch(e){setPill(false,'Motion permission nahi mili');return;}
+  keepAwake(); document.documentElement.requestFullscreen?.().catch(()=>{});
+  addEventListener('deviceorientation',onOri); addEventListener('devicemotion',onMotion);
+  $('go').classList.add('hide'); $('again').classList.remove('hide'); connect();
+};
+$('cal').onclick=()=>{Object.assign(cal,cur);navigator.vibrate?.(30);};
+$('again').onclick=()=>send({type:'restart'});
+
+/* Sensors */
+function onOri(e){
+  cur.alpha=e.alpha||0;cur.beta=e.beta||0;cur.gamma=e.gamma||0;
+  const a=cur.alpha-cal.alpha,b=cur.beta-cal.beta,g=cur.gamma-cal.gamma;
+  $('dbg').textContent=`α ${a.toFixed(0)}  β ${b.toFixed(0)}  γ ${g.toFixed(0)}`;
+  $('batv').style.transform=`rotate(${g}deg)`;
+  const now=performance.now(); if(now-lastSend>25){lastSend=now;send({type:'motion',alpha:a,beta:b,gamma:g,acceleration:accNow});}
+}
+function onMotion(e){
+  const a=e.acceleration, ag=e.accelerationIncludingGravity;
+  accNow=(a&&a.x!=null)?Math.hypot(a.x,a.y,a.z):(ag?Math.abs(Math.hypot(ag.x,ag.y,ag.z)-9.8):0);
+  const now=performance.now();
+  // Swing detect: tez acceleration pe 100ms ka peak naapo, phir TV ko bhejo
+  if(accNow>9&&!sw.active&&now>cool){sw={active:true,t0:now,max:accNow};}
+  if(sw.active){sw.max=Math.max(sw.max,accNow);
+    if(now-sw.t0>100){const power=Math.min(sw.max/20,1);send({type:'swing',power});
+      if(power>0.5)navigator.vibrate?.(50); peakShow=power; cool=now+700; sw.active=false;}}
+  peakShow=Math.max(peakShow*0.96,Math.min(accNow/20,1)); // meter dheere utarta hai
+  const pc=Math.round(peakShow*100); $('pp').textContent=pc; const f=$('pwf');
+  f.style.width=pc+'%'; f.style.background=pc>66?'#e53935':pc>40?'#fdd835':'#4caf50';
+}
+</script></body></html>
